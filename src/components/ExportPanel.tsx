@@ -123,8 +123,9 @@ export default function ExportPanel() {
   const outHeight = () => {
     const d = inputDims();
     if (d.w === 0) return 0;
-    const h = Math.round((d.h * width()) / d.w);
-    return h - (h % 2);
+    const ow = Math.max(2, width() & ~1);
+    const h = Math.round((d.h * ow) / d.w);
+    return Math.max(2, h - (h % 2));
   };
 
   // Estimated peak RAM for a boomerang: the encoder buffers one full forward

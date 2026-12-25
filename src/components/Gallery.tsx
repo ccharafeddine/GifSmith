@@ -19,6 +19,7 @@ import {
 import { loadSource } from "../source";
 import { setGalleryOpen } from "../state";
 import { storedExportsDir, setStoredExportsDir } from "../settings";
+import { resolveGalleryShortcut } from "../shortcuts";
 
 // How many thumbnails to show on each side of the centered one in the scroller.
 const WINDOW = 3;
@@ -156,24 +157,24 @@ export default function Gallery() {
     }
 
     const onKey = (e: KeyboardEvent) => {
-      switch (e.key) {
-        case "Escape":
+      const action = resolveGalleryShortcut(e);
+      if (!action) return;
+      switch (action) {
+        case "close":
           e.preventDefault();
           close();
           break;
-        case "ArrowLeft":
+        case "prev":
           e.preventDefault();
           step(-1);
           break;
-        case "ArrowRight":
+        case "next":
           e.preventDefault();
           step(1);
           break;
-        case "Enter":
+        case "edit":
           e.preventDefault();
           void editCurrent();
-          break;
-        default:
           break;
       }
     };

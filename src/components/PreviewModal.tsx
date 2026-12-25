@@ -3,7 +3,9 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { savePreview, discardPreview, defaultSavePath } from "../ipc";
 import { storedExportsDir } from "../settings";
+import { defaultExportFilename } from "../format";
 import {
+  filePath,
   previewPath,
   setPreviewPath,
   previewVersion,
@@ -37,11 +39,12 @@ export default function PreviewModal() {
     // Default the dialog to <Documents>/GifSmith (Rust creates it on demand).
     // If that can't be resolved, fall back to a bare filename. The dialog still
     // opens and the user can navigate and rename anywhere.
-    let defaultPath = "export.gif";
+    const suggested = defaultExportFilename(filePath());
+    let defaultPath = suggested;
     try {
-      defaultPath = await defaultSavePath("export.gif", storedExportsDir());
+      defaultPath = await defaultSavePath(suggested, storedExportsDir());
     } catch {
-      defaultPath = "export.gif";
+      defaultPath = suggested;
     }
 
     let dest: string | null;

@@ -93,13 +93,18 @@ pub fn export_gif(
     let speed = effective_speed(params.speed);
     let args = ffmpeg_args(params, out_w, out_h);
 
-    let mut child = Command::new(ffmpeg)
-        .args(&args)
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(EncodeError::Spawn)?;
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: avoid flashing a console window during export.
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().map_err(EncodeError::Spawn)?;
 
     let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
         let _ = child.kill();
@@ -131,9 +136,8 @@ pub fn export_gif(
     });
 
     // Estimated frame count for progress reporting (output runs at duration/speed).
-    let total_frames = ((duration / speed) * f64::from(params.fps))
-        .round()
-        .max(1.0) as usize;
+    let fps = effective_fps(params.fps);
+    let total_frames = ((duration / speed) * f64::from(fps)).round().max(1.0) as usize;
     let mut last_pct: i32 = -1;
     on_progress(0.0);
 
@@ -146,6 +150,10 @@ pub fn export_gif(
         loop {
             if cancel.load(Ordering::Relaxed) {
                 let _ = child.kill();
+                let _ = child.wait();
+                drop(collector);
+                let _ = writer_thread.join();
+                let _ = stderr_thread.join();
                 return Err(EncodeError::Cancelled);
             }
             let n = read_full(&mut stdout, &mut buf)?;
@@ -173,9 +181,14 @@ pub fn export_gif(
         let total_out = order.len().max(1);
         for &i in &order {
             if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                drop(collector);
+                let _ = writer_thread.join();
+                let _ = stderr_thread.join();
                 return Err(EncodeError::Cancelled);
             }
-            let pts = idx as f64 / f64::from(params.fps);
+            let pts = idx as f64 / f64::from(fps);
             collector.add_frame_rgba(idx, frames[i].clone(), pts)?;
             idx += 1;
 
@@ -192,6 +205,10 @@ pub fn export_gif(
         loop {
             if cancel.load(Ordering::Relaxed) {
                 let _ = child.kill();
+                let _ = child.wait();
+                drop(collector);
+                let _ = writer_thread.join();
+                let _ = stderr_thread.join();
                 return Err(EncodeError::Cancelled);
             }
             let n = read_full(&mut stdout, &mut buf)?;
@@ -205,7 +222,7 @@ pub fn export_gif(
                 .map(|&[r, g, b, a]| RGBA8::new(r, g, b, a))
                 .collect();
             let img = ImgVec::new(pixels, out_w as usize, out_h as usize);
-            let pts = idx as f64 / f64::from(params.fps);
+            let pts = idx as f64 / f64::from(fps);
             collector.add_frame_rgba(idx, img, pts)?;
             idx += 1;
 
@@ -239,11 +256,44 @@ pub fn export_gif(
 /// Output frame size: `params.width` rounded to even, height derived from the
 /// crop (or source) aspect so the raw frame byte size is known exactly (avoids
 /// ffmpeg's `scale=-1` rounding, which we couldn't predict).
+/// Output frame rate clamped to at least 1 fps so ffmpeg and PTS math never
+/// divide by zero.
+pub(crate) fn effective_fps(fps: u32) -> u32 {
+    fps.max(1)
+}
+
+/// Clamp an optional crop rectangle to the source bounds when source dimensions
+/// are known, preventing 1px frontend rounding from making ffmpeg reject the
+/// crop filter. Returns None for degenerate (zero-area or out-of-bounds) crops.
+pub(crate) fn sanitized_crop(crop: Option<Crop>, src_width: u32, src_height: u32) -> Option<Crop> {
+    let c = crop?;
+    if c.w == 0 || c.h == 0 {
+        return None;
+    }
+    if src_width == 0 || src_height == 0 {
+        return Some(c);
+    }
+    if c.x >= src_width || c.y >= src_height {
+        return None;
+    }
+    let w = c.w.min(src_width - c.x);
+    let h = c.h.min(src_height - c.y);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some(Crop {
+        x: c.x,
+        y: c.y,
+        w,
+        h,
+    })
+}
+
 pub(crate) fn output_dims(params: &ExportParams) -> (u32, u32) {
     let out_w = even(params.width);
-    let (in_w, in_h) = match params.crop {
-        Some(c) if c.w > 0 && c.h > 0 => (c.w, c.h),
-        _ => (params.src_width, params.src_height),
+    let (in_w, in_h) = match sanitized_crop(params.crop, params.src_width, params.src_height) {
+        Some(c) => (c.w, c.h),
+        None => (params.src_width, params.src_height),
     };
     let out_h = if in_w == 0 {
         out_w
@@ -276,13 +326,13 @@ pub(crate) fn effective_speed(speed: f64) -> f64 {
 /// crop must precede scale; setpts must precede fps.
 pub(crate) fn video_filter(params: &ExportParams, out_w: u32, out_h: u32) -> String {
     let pts_factor = 1.0 / effective_speed(params.speed);
-    let crop_part = match params.crop {
-        Some(c) if c.w > 0 && c.h > 0 => format!(",crop={}:{}:{}:{}", c.w, c.h, c.x, c.y),
-        _ => String::new(),
+    let crop_part = match sanitized_crop(params.crop, params.src_width, params.src_height) {
+        Some(c) => format!(",crop={}:{}:{}:{}", c.w, c.h, c.x, c.y),
+        None => String::new(),
     };
     format!(
         "setpts={pts_factor:.6}*PTS,fps={}{crop_part},scale={out_w}:{out_h}:flags=lanczos",
-        params.fps
+        effective_fps(params.fps)
     )
 }
 
@@ -460,5 +510,42 @@ mod tests {
         assert_eq!(boomerang_order(1), vec![0]);
         assert_eq!(boomerang_order(2), vec![0, 1]);
         assert_eq!(boomerang_order(4), vec![0, 1, 2, 3, 2, 1]);
+    }
+
+    #[test]
+    fn effective_fps_floors_at_one() {
+        assert_eq!(effective_fps(0), 1);
+        assert_eq!(effective_fps(1), 1);
+        assert_eq!(effective_fps(24), 24);
+    }
+
+    #[test]
+    fn sanitized_crop_clamps_to_source_bounds() {
+        let clamped = sanitized_crop(
+            Some(Crop {
+                x: 1900,
+                y: 1000,
+                w: 50,
+                h: 200,
+            }),
+            1920,
+            1080,
+        )
+        .expect("in-bounds origin should clamp");
+        assert_eq!(
+            (clamped.x, clamped.y, clamped.w, clamped.h),
+            (1900, 1000, 20, 80)
+        );
+        assert!(sanitized_crop(
+            Some(Crop {
+                x: 1920,
+                y: 0,
+                w: 10,
+                h: 10,
+            }),
+            1920,
+            1080,
+        )
+        .is_none());
     }
 }

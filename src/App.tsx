@@ -27,6 +27,7 @@ import {
 } from "./playback";
 import { discardPreview } from "./ipc";
 import { formatTimecode } from "./format";
+import { resolveEditorShortcut } from "./shortcuts";
 import "./App.css";
 import "./smith/shell.css";
 
@@ -79,28 +80,26 @@ function App() {
       if (galleryOpen()) return;
       if (isFormControl(e.target) || !meta()) return;
 
-      switch (e.key) {
-        case " ":
+      const action = resolveEditorShortcut(e);
+      if (!action) return;
+      switch (action) {
+        case "toggle":
           e.preventDefault();
           togglePlayback();
           break;
-        case "ArrowLeft":
+        case "stepBack":
           e.preventDefault();
           stepFrame(-1);
           break;
-        case "ArrowRight":
+        case "stepForward":
           e.preventDefault();
           stepFrame(1);
           break;
-        case "i":
-        case "I":
+        case "setIn":
           setInAtPlayhead();
           break;
-        case "o":
-        case "O":
+        case "setOut":
           setOutAtPlayhead();
-          break;
-        default:
           break;
       }
     };
